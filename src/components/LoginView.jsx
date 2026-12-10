@@ -47,17 +47,21 @@ export default function LoginView() {
     return Object.keys(errors).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  
+const handleSubmit = async (e) => {
     e.preventDefault();
+
     if (!validate()) {
       showToast('Please fix highlighted errors before continuing.', 'error');
       return;
     }
 
     setIsSubmitting(true);
+
     try {
       if (isSignUpMode) {
-        const res = signup(username, password);
+        const res = await signup(username, password);
+
         if (res.success) {
           showToast(res.message, 'success');
           setIsSignUpMode(false);
@@ -67,8 +71,10 @@ export default function LoginView() {
         } else {
           showToast(res.message, 'error');
         }
+
       } else {
-        const res = login(username, password);
+        const res = await login(username, password);
+
         if (res.success) {
           showToast(res.message, 'success');
           navigate('/portal');
@@ -76,12 +82,15 @@ export default function LoginView() {
           showToast(res.message, 'error');
         }
       }
+
     } catch (err) {
       showToast(`Error: ${err.message}`, 'error');
+
     } finally {
       setIsSubmitting(false);
     }
   };
+
 
   const handleQuickFillAdmin = () => {
     setUsername('admin');

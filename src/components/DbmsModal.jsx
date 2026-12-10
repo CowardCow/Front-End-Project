@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { useWeather } from '../context/WeatherContext';
 import { useSelector, useDispatch } from 'react-redux';
-import { toggleFavorite, selectIsFavorite } from '../redux/favoritesSlice';
+import {
+  saveFavorite,
+  deleteFavorite,
+  selectIsFavorite
+} from '../redux/favoritesSlice';
+
+import { useAuth } from '../context/AuthContext';
 import TextInput from './common/form/TextInput';
 import SelectInput from './common/form/SelectInput';
 import TextAreaInput from './common/form/TextAreaInput';
@@ -27,12 +33,34 @@ export default function DbmsModal() {
   } = useWeather();
 
   const dispatch = useDispatch();
+  const { currentUserId, isAdmin } = useAuth();
   const favoriteIds = useSelector((state) => state.favorites.favoriteIds);
 
   const [editingId, setEditingId] = useState(null);
   const [tableSearch, setTableSearch] = useState('');
   const [autoCity, setAutoCity] = useState('');
   const [isGeocoding, setIsGeocoding] = useState(false);
+
+  const handleToggleFavorite = async (loc, isFav) => {
+  if (!currentUserId) {
+    showToast('Please log in to save favorites.', 'error');
+    return;
+  }
+
+  try {
+    if (isFav) {
+      await dispatch(deleteFavorite(loc.id)).unwrap();
+
+      showToast(`Removed ${loc.name} from Favorites.`);
+    } else {
+     await dispatch(saveFavorite(loc.id)).unwrap();
+
+      showToast(`Added ${loc.name} to Favorites!`);
+    }
+  } catch (error) {
+    showToast(error || 'Could not update favorite.', 'error');
+  }
+};
 
   // Form validation setup
   const validationRules = {
@@ -132,6 +160,10 @@ export default function DbmsModal() {
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (!isAdmin) {
+      showToast('Only administrators can add or edit locations.', 'error');
+      return;
+    }
     const isValid = validateAll();
     if (!isValid) {
       showToast('Please fix the highlighted validation errors.', 'error');
@@ -149,14 +181,15 @@ export default function DbmsModal() {
         notes: values.notes.trim()
       };
 
-      if (editingId) {
-        await updateLocation(editingId, payload);
-        setEditingId(null);
-      } else {
-        await addLocation(payload);
-      }
+      const saved = editingId
+        ? await updateLocation(editingId, payload)
+        : await addLocation(payload);
 
-      resetForm();
+      // Keep the form filled in if the server rejected the change so nothing is lost
+      if (saved) {
+        setEditingId(null);
+        resetForm();
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -248,22 +281,24 @@ export default function DbmsModal() {
             <Button size="sm" variant="secondary" onClick={exportToJson} icon="📥">
               Export JSON
             </Button>
-            <label style={{
-              background: 'rgba(255, 255, 255, 0.08)',
-              border: '1px solid var(--card-border)',
-              color: 'var(--text-main)',
-              padding: '6px 12px',
-              borderRadius: '12px',
-              cursor: 'pointer',
-              fontSize: '0.82rem',
-              fontWeight: 600,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}>
-              📤 Import JSON
-              <input type="file" accept=".json" onChange={handleFileUpload} style={{ display: 'none' }} />
-            </label>
+            {isAdmin && (
+              <label style={{
+                background: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid var(--card-border)',
+                color: 'var(--text-main)',
+                padding: '6px 12px',
+                borderRadius: '12px',
+                cursor: 'pointer',
+                fontSize: '0.82rem',
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}>
+                📤 Import JSON
+                <input type="file" accept=".json" onChange={handleFileUpload} style={{ display: 'none' }} />
+              </label>
+            )}
             <button
               onClick={() => setIsDbmsModalOpen(false)}
               style={{
@@ -285,7 +320,22 @@ export default function DbmsModal() {
         {/* Modal Body */}
         <div style={{ padding: '24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '24px' }}>
           
-          {/* Reusable Form Section */}
+          {!isAdmin && (
+            <div style={{
+              background: 'rgba(56, 189, 248, 0.08)',
+              border: '1px solid rgba(56, 189, 248, 0.25)',
+              color: 'var(--text-sub)',
+              borderRadius: '12px',
+              padding: '12px 16px',
+              fontSize: '0.86rem'
+            }}>
+              🔒 You are signed in as a regular user. You can browse locations and manage your own favorites;
+              only administrators can add, edit or delete location records.
+            </div>
+          )}
+
+          {/* Reusable Form Section (administrators only) */}
+          {isAdmin && (
           <form onSubmit={handleSave} style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(2, 1fr)',
@@ -458,6 +508,7 @@ export default function DbmsModal() {
               )}
             </div>
           </form>
+          )}
 
           {/* Database Table Section */}
           <div>
@@ -502,10 +553,7 @@ export default function DbmsModal() {
                         <td style={{ padding: '12px 16px', textAlign: 'center' }}>
                           <button
                             type="button"
-                            onClick={() => {
-                              dispatch(toggleFavorite(loc.id));
-                              showToast(isFav ? `Removed ${loc.name} from Redux Favorites` : `Added ${loc.name} to Redux Favorites!`);
-                            }}
+                            onClick={() => handleToggleFavorite(loc, isFav)}
                             title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
                             style={{
                               background: 'none',
@@ -547,35 +595,39 @@ export default function DbmsModal() {
                           >
                             Load
                           </button>
-                          <button
-                            onClick={() => handleStartEdit(loc)}
-                            style={{
-                              background: 'rgba(251, 191, 36, 0.15)',
-                              border: '1px solid rgba(251, 191, 36, 0.4)',
-                              color: 'var(--accent-amber)',
-                              padding: '4px 10px',
-                              borderRadius: '6px',
-                              fontSize: '0.75rem',
-                              marginRight: '6px',
-                              cursor: 'pointer'
-                            }}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            onClick={() => deleteLocation(loc.id)}
-                            style={{
-                              background: 'rgba(239, 68, 68, 0.15)',
-                              border: '1px solid rgba(239, 68, 68, 0.4)',
-                              color: '#fca5a5',
-                              padding: '4px 10px',
-                              borderRadius: '6px',
-                              fontSize: '0.75rem',
-                              cursor: 'pointer'
-                            }}
-                          >
-                            Delete
-                          </button>
+                          {isAdmin && (
+                            <>
+                            <button
+                              onClick={() => handleStartEdit(loc)}
+                              style={{
+                                background: 'rgba(251, 191, 36, 0.15)',
+                                border: '1px solid rgba(251, 191, 36, 0.4)',
+                                color: 'var(--accent-amber)',
+                                padding: '4px 10px',
+                                borderRadius: '6px',
+                                fontSize: '0.75rem',
+                                marginRight: '6px',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              onClick={() => deleteLocation(loc.id)}
+                              style={{
+                                background: 'rgba(239, 68, 68, 0.15)',
+                                border: '1px solid rgba(239, 68, 68, 0.4)',
+                                color: '#fca5a5',
+                                padding: '4px 10px',
+                                borderRadius: '6px',
+                                fontSize: '0.75rem',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Delete
+                            </button>
+                            </>
+                          )}
                         </td>
                       </tr>
                     );

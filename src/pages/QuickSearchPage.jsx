@@ -1,7 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useWeather } from '../context/WeatherContext';
-import { useDispatch, useSelector } from 'react-redux';
-import { toggleFavorite } from '../redux/favoritesSlice';
+import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import TextInput from '../components/common/form/TextInput';
 import Button from '../components/common/form/Button';
@@ -14,11 +13,39 @@ export default function QuickSearchPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const { formatTemp, addLocation, selectLocation, showToast } = useWeather();
-  const dispatch = useDispatch();
+  const [recentSearches, setRecentSearches] = useState([]);
+
+  const { formatTemp, addLocation, selectLocation, showToast, recordSearch, api } = useWeather();
+  const { isLoggedIn, isAdmin } = useAuth();
   const navigate = useNavigate();
 
-  const handleSearch = async (cityToSearch = cityInput) => {
+  // Recent searches come from the search_history table in MySQL
+  const loadRecentSearches = useCallback(async () => {
+    if (!isLoggedIn) {
+      setRecentSearches([]);
+      return;
+    }
+    try {
+      const result = await api('/api/search-history');
+      if (result.ok && result.data?.success) {
+        const unique = [];
+        for (const item of result.data.history) {
+          const q = item.query.trim();
+          if (q && !unique.some(u => u.toLowerCase() === q.toLowerCase())) unique.push(q);
+          if (unique.length >= 8) break;
+        }
+        setRecentSearches(unique);
+      }
+    } catch (err) {
+      // history is a convenience – ignore failures
+    }
+  }, [api, isLoggedIn]);
+
+  useEffect(() => {
+    loadRecentSearches();
+  }, [loadRecentSearches]);
+
+  const handleSearch = async (cityToSearch = cityInput, shouldRecord = true) => {
     if (!cityToSearch.trim()) return;
     setLoading(true);
     setErrorMsg('');
@@ -31,6 +58,11 @@ export default function QuickSearchPage() {
         throw new Error(data.message || 'City not found');
       }
       setWeather(data);
+
+      if (shouldRecord) {
+        await recordSearch(cityToSearch.trim());
+        loadRecentSearches();
+      }
     } catch (err) {
       setErrorMsg(err.message);
       setWeather(null);
@@ -39,8 +71,9 @@ export default function QuickSearchPage() {
     }
   };
 
+  // The first automatic lookup is not a user search, so it is not stored in history
   useEffect(() => {
-    handleSearch('New Delhi');
+    handleSearch('New Delhi', false);
   }, []);
 
   const handleSaveToDbms = async () => {
@@ -53,8 +86,8 @@ export default function QuickSearchPage() {
       category: 'Quick Search',
       notes: `Captured via Quick Search (${weather.weather?.[0]?.description})`
     };
+    // addLocation shows its own success / error message
     await addLocation(newLoc);
-    showToast(`Added ${weather.name} to DBMS Database!`);
   };
 
   const handleInspectOnMap = () => {
@@ -150,6 +183,38 @@ export default function QuickSearchPage() {
           ))}
         </div>
 
+        {/* Recent searches (MySQL search_history) */}
+        {recentSearches.length > 0 && (
+          <div style={{ marginTop: '14px' }}>
+            <div style={{ fontSize: '0.74rem', color: 'var(--text-sub)', marginBottom: '6px' }}>
+              🕘 Your recent searches
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              {recentSearches.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => {
+                    setCityInput(q);
+                    handleSearch(q);
+                  }}
+                  style={{
+                    background: 'rgba(56, 189, 248, 0.08)',
+                    border: '1px solid rgba(56, 189, 248, 0.25)',
+                    color: 'var(--accent-cyan)',
+                    padding: '4px 10px',
+                    borderRadius: '8px',
+                    fontSize: '0.78rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Error Message */}
         {errorMsg && (
           <div style={{
@@ -241,14 +306,16 @@ export default function QuickSearchPage() {
 
             {/* Action buttons */}
             <div style={{ display: 'flex', gap: '10px', marginTop: '4px' }}>
-              <Button
-                variant="success"
-                onClick={handleSaveToDbms}
-                style={{ flex: 1 }}
-                icon="💾"
-              >
-                Save to DBMS
-              </Button>
+              {isAdmin && (
+                <Button
+                  variant="success"
+                  onClick={handleSaveToDbms}
+                  style={{ flex: 1 }}
+                  icon="💾"
+                >
+                  Save to DBMS
+                </Button>
+              )}
 
               <Button
                 variant="outline"

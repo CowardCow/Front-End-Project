@@ -5,7 +5,7 @@ const ThemeContext = createContext();
 export function ThemeProvider({ children }) {
   const [theme, setTheme] = useState(() => {
     try {
-      const savedTheme = localStorage.getItem('codeverse_theme');
+      const savedTheme = localStorage.getItem('deshdekho_theme');
       return savedTheme === 'light' ? 'light' : 'dark';
     } catch (e) {
       return 'dark';
@@ -14,7 +14,7 @@ export function ThemeProvider({ children }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem('codeverse_theme', theme);
+      localStorage.setItem('deshdekho_theme', theme);
       document.documentElement.setAttribute('data-theme', theme);
       if (document.body) {
         document.body.setAttribute('data-theme', theme);

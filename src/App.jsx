@@ -1,6 +1,10 @@
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
+import { useDispatch } from 'react-redux';
+import { fetchFavorites, resetFavorites } from './redux/favoritesSlice';
+import { useAuth } from './context/AuthContext';
+import { useWeather } from './context/WeatherContext';
 
 import Navbar from './components/Navbar';
 import PortalPage from './pages/PortalPage';
@@ -16,6 +20,22 @@ import DbmsModal from './components/DbmsModal';
 import ToastContainer from './components/ToastContainer';
 
 export default function App() {
+  const dispatch = useDispatch();
+  const { currentUserId, authLoading } = useAuth();
+  const { serverOnline } = useWeather();
+
+  // Single place that keeps Redux favourites in sync with the logged-in user:
+  // load that user's favourites from MySQL on login, clear them on logout.
+  useEffect(() => {
+    if (authLoading) return;
+
+    if (currentUserId) {
+      dispatch(fetchFavorites());
+    } else {
+      dispatch(resetFavorites());
+    }
+  }, [currentUserId, authLoading, dispatch]);
+
   return (
     <div
       style={{
@@ -29,6 +49,24 @@ export default function App() {
       <div className="circle2" />
 
       <Navbar />
+
+      {!serverOnline && (
+        <div
+          role="alert"
+          style={{
+            background: 'rgba(239, 68, 68, 0.15)',
+            borderBottom: '1px solid rgba(239, 68, 68, 0.4)',
+            color: '#fca5a5',
+            textAlign: 'center',
+            padding: '8px 16px',
+            fontSize: '0.85rem',
+            position: 'relative',
+            zIndex: 1
+          }}
+        >
+          ⚠️ Cannot reach the database server. Showing cached read-only data — start it with <code>npm run server</code>.
+        </div>
+      )}
 
       <main
         style={{
@@ -70,7 +108,14 @@ export default function App() {
           />
 
           <Route path="/quick-search" element={<QuickSearchPage />} />
-          <Route path="/report" element={<FeedbackPage />} />
+          <Route
+            path="/report"
+            element={
+              <ProtectedRoute>
+                <FeedbackPage />
+              </ProtectedRoute>
+            }
+          />
           <Route path="/login" element={<LoginPage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Routes>

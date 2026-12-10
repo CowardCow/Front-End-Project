@@ -53,7 +53,8 @@ A production-grade, responsive geospatial weather monitoring platform and locati
 - **Mapping**: Leaflet.js, OpenStreetMap, CARTO Dark Basemap, Esri Satellite Imagery
 - **APIs**: OpenWeatherMap API (Current Weather, 5-Day Forecast, Air Pollution, Direct Geocoding)
 - **Backend API**: Node.js HTTP Server (`server.js`) with REST endpoints and SPA fallback
-- **Storage**: Persistent `locations_db.json` storage + LocalStorage synchronization
+- **Database**: MySQL (`mysql2`) – users, roles, locations, favorites, weather records, citizen reports and search history
+- **Auth**: bcrypt password hashing + HttpOnly session cookie (`dd_session`), roles `ADMIN` / `USER`
 
 ---
 
@@ -67,6 +68,11 @@ A production-grade, responsive geospatial weather monitoring platform and locati
 npm install
 ```
 
+### 1b. Configure MySQL
+1. Create the `desh_dekho` database and its tables in MySQL.
+2. Copy `.env.example` to `.env` and fill in your MySQL host, user, password and database name.
+3. Check the connection with `node test-db.js`.
+
 ### 2. Build the Production Bundle
 ```bash
 npm run build
@@ -79,15 +85,16 @@ npm start
 Open your browser at: **`http://localhost:3000`**
 
 ### 4. Development Mode (Hot Reload)
+Run the API server and Vite in two terminals:
 ```bash
-npm run dev
+npm run server   # terminal 1 – Node + MySQL API on port 3000
+npm run dev      # terminal 2 – Vite on port 5173 (proxies /api to port 3000)
 ```
 Accessible at: **`http://localhost:5173`**
 
-### Default Login Credentials:
-- **Username:** `admin`
-- **Password:** `password`
-*(Or click "Sign Up" to register a new user account)*
+### Accounts
+Accounts live in the MySQL `users` table. Use "Sign Up" to create a regular `USER`.
+Administrators (who can add, edit and delete locations) are users whose `role_id` points to the `ADMIN` row in `roles`.
 
 ---
 
