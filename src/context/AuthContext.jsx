@@ -1,169 +1,156 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
 
-const AuthContext = createContext();
+import React, {
+  createContext,
+  useContext,
+  useEffect,
+  useState
+} from 'react';
 
-// Default admin credentials always guaranteed
-const DEFAULT_USERS = {
-  admin: 'password'
-};
-
-// Safe helper to read users from localStorage
-const getStoredUsers = () => {
-  try {
-    const raw = localStorage.getItem('users');
-    if (!raw) {
-      localStorage.setItem('users', JSON.stringify(DEFAULT_USERS));
-      return { ...DEFAULT_USERS };
-    }
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      localStorage.setItem('users', JSON.stringify(DEFAULT_USERS));
-      return { ...DEFAULT_USERS };
-    }
-    // Always ensure admin is available
-    if (!parsed.admin) {
-      parsed.admin = 'password';
-      localStorage.setItem('users', JSON.stringify(parsed));
-    }
-    return parsed;
-  } catch (err) {
-    console.warn('Failed to parse users from localStorage, resetting to default:', err);
-    try {
-      localStorage.setItem('users', JSON.stringify(DEFAULT_USERS));
-    } catch (e) {}
-    return { ...DEFAULT_USERS };
-  }
-};
+const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [isLoggedIn, setIsLoggedIn] = useState(() => {
-    try {
-      return localStorage.getItem('isLoggedIn') === 'true';
-    } catch (e) {
-      return false;
-    }
-  });
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [currentUserId, setCurrentUserId] = useState(null);
+  const [currentRole, setCurrentRole] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
 
-  const [currentUser, setCurrentUser] = useState(() => {
-    try {
-      return localStorage.getItem('currentUser') || '';
-    } catch (e) {
-      return '';
-    }
-  });
+  const applyUser = (user) => {
+    setIsLoggedIn(true);
+    setCurrentUser(user.username);
+    setCurrentUserId(user.userId);
+    setCurrentRole(user.role);
+  };
 
-  // Ensure localStorage is initialized on load
+  const clearUser = () => {
+    setIsLoggedIn(false);
+    setCurrentUser(null);
+    setCurrentUserId(null);
+    setCurrentRole(null);
+  };
+
+  // Check whether the backend session is still valid.
   useEffect(() => {
-    getStoredUsers();
+    let active = true;
+
+    const checkSession = async () => {
+      try {
+        const response = await fetch('/api/auth/me', {
+          credentials: 'include'
+        });
+
+        const data = await response.json();
+
+        if (!active) return;
+
+        if (response.ok && data.success && data.user) {
+          applyUser(data.user);
+        } else {
+          clearUser();
+        }
+      } catch (error) {
+        console.error('Session verification failed:', error);
+        if (active) clearUser();
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    };
+
+    checkSession();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const login = (usernameInput, passwordInput) => {
-    const username = (usernameInput || '').trim();
-    const password = (passwordInput || '').trim();
+  const login = async (username, password) => {
+    try {
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ username, password })
+      });
 
-    if (!username || !password) {
-      return { success: false, message: 'Please enter both username and password.' };
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        return {
+          success: false,
+          message: data.message || 'Login failed.'
+        };
+      }
+
+      applyUser(data.user);
+
+      return {
+        success: true,
+        message: data.message || 'Login successful!'
+      };
+    } catch (error) {
+      return {
+        success: false,
+        message: 'Unable to connect to the server.'
+      };
     }
-
-    // Direct check for default admin
-    if (username.toLowerCase() === 'admin' && password === 'password') {
-      try {
-        localStorage.setItem('isLoggedIn', 'true');
-        localStorage.setItem('currentUser', 'admin');
-      } catch (e) {}
-      setIsLoggedIn(true);
-      setCurrentUser('admin');
-      return { success: true, message: 'Welcome back, admin!' };
-    }
-
-    const users = getStoredUsers();
-
-    // Case-insensitive lookup
-    const matchingKey = Object.keys(users).find(
-      key => key.toLowerCase() === username.toLowerCase()
-    );
-
-    if (matchingKey && users[matchingKey] === password) {
-      try {
-        localStorage.setItem('isLoggedIn', 'true');
-        localStorage.setItem('currentUser', matchingKey);
-      } catch (e) {}
-      setIsLoggedIn(true);
-      setCurrentUser(matchingKey);
-      return { success: true, message: `Welcome back, ${matchingKey}!` };
-    }
-
-    return {
-      success: false,
-      message: 'Invalid username or password. (Default: admin / password)'
-    };
   };
 
-  const signup = (usernameInput, passwordInput) => {
-    const username = (usernameInput || '').trim();
-    const password = (passwordInput || '').trim();
-
-    if (!username || !password) {
-      return { success: false, message: 'Username and password cannot be empty.' };
-    }
-
-    if (username.length < 3) {
-      return { success: false, message: 'Username must be at least 3 characters long.' };
-    }
-
-    if (password.length < 6) {
-      return { success: false, message: 'Password must be at least 6 characters long.' };
-    }
-
-    if (username.toLowerCase() === 'admin') {
-      return { success: false, message: 'Username "admin" already exists. Please choose a different username.' };
-    }
-
-    const users = getStoredUsers();
-
-    // Check if user already exists (case-insensitive)
-    const exists = Object.keys(users).some(
-      key => key.toLowerCase() === username.toLowerCase()
-    );
-
-    if (exists) {
-      return { success: false, message: 'Username already exists. Please choose a different one.' };
-    }
-
-    // Save new user
-    users[username] = password;
+  const signup = async (username, password) => {
     try {
-      localStorage.setItem('users', JSON.stringify(users));
-    } catch (err) {
-      return { success: false, message: 'Failed to write to localStorage. Storage may be full.' };
-    }
+      const response = await fetch('/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ username, password })
+      });
 
-    return {
-      success: true,
-      message: `Account "${username}" created successfully! You can now log in.`
-    };
+      const data = await response.json();
+
+      return {
+        success: response.ok && data.success,
+        message: data.message || 'Signup failed.',
+        userId: data.userId
+      };
+    } catch (error) {
+      return {
+        success: false,
+        message: 'Unable to connect to the server.'
+      };
+    }
   };
 
-  const logout = () => {
+  const logout = async () => {
     try {
-      localStorage.removeItem('isLoggedIn');
-      localStorage.removeItem('currentUser');
-    } catch (e) {}
-    setIsLoggedIn(false);
-    setCurrentUser('');
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include'
+      });
+    } catch (error) {
+      console.error('Logout request failed:', error);
+    } finally {
+      clearUser();
+    }
   };
 
   return (
-    <AuthContext.Provider value={{ isLoggedIn, currentUser, login, signup, logout }}>
+    <AuthContext.Provider
+      value={{
+        isLoggedIn,
+        currentUser,
+        currentUserId,
+        currentRole,
+        isAdmin: currentRole === 'ADMIN',
+        authLoading,
+        login,
+        signup,
+        logout
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
 }
 
 export function useAuth() {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
+  return useContext(AuthContext);
 }

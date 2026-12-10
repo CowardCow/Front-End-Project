@@ -1,9 +1,13 @@
 // src/context/WeatherContext.jsx
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { useAuth } from './AuthContext';
 
 const WeatherContext = createContext();
 
 const API_KEY = 'eb54a61865a9338c289d39b7cc5e19f0';
+
+// Database ids are numeric strings; map picks / quick-search results use ids like "custom-123"
+const isDbId = (id) => /^\d+$/.test(String(id ?? ''));
 
 const defaultSeedLocations = [
   { id: '1', name: "Mumbai", state: "Maharashtra", lat: 19.0760, lon: 72.8777, category: "Financial Hub", notes: "Maharashtra Capital" },
@@ -29,6 +33,11 @@ export function WeatherProvider({ children }) {
   const [isMapPickerActive, setIsMapPickerActive] = useState(false);
   const [pickedCoords, setPickedCoords] = useState(null);
   const [toasts, setToasts] = useState([]);
+  const [serverOnline, setServerOnline] = useState(true);
+
+  const { isLoggedIn } = useAuth();
+  const isLoggedInRef = useRef(false);
+  isLoggedInRef.current = isLoggedIn;
 
   // Toast Helper
   const showToast = useCallback((message, type = 'success') => {
@@ -48,37 +57,61 @@ export function WeatherProvider({ children }) {
     return `${Math.round(celsius)}°C`;
   }, [isFahrenheit]);
 
-  // Load Locations from backend REST API with LocalStorage fallback
+  // ---------------------------------------------------------------------
+  // Backend helper: always sends the session cookie and never throws on HTTP
+  // errors, so callers can show the server's own message.
+  // ---------------------------------------------------------------------
+  const api = useCallback(async (url, options = {}) => {
+    const response = await fetch(url, {
+      credentials: 'include',
+      ...options,
+      headers: {
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.headers || {})
+      }
+    });
+
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (e) {
+      data = null;
+    }
+
+    return { ok: response.ok, status: response.status, data };
+  }, []);
+
+  // Load locations from MySQL. The local cache is used ONLY for read-only
+  // display when the server cannot be reached; it is never written back.
   const loadLocations = useCallback(async () => {
     try {
-      const res = await fetch('/api/locations');
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setLocations(data);
-          localStorage.setItem('weather_dbms_locations', JSON.stringify(data));
-          setCurrentLocation(prev => prev || data[0]);
-          return;
-        }
-      }
-      throw new Error('REST API unreachable or returned empty array');
+      const res = await fetch('/api/locations', { credentials: 'include' });
+      if (!res.ok) throw new Error(`Server responded with ${res.status}`);
+
+      const data = await res.json();
+      if (!Array.isArray(data)) throw new Error('Unexpected response format');
+
+      setLocations(data);
+      setServerOnline(true);
+      localStorage.setItem('weather_dbms_locations', JSON.stringify(data));
+      setCurrentLocation(prev => {
+        if (!prev) return data[0] || null;
+        // keep the user's current selection, but refresh it from the database if it still exists
+        return data.find(l => String(l.id) === String(prev.id)) || prev;
+      });
     } catch (err) {
-      const localData = localStorage.getItem('weather_dbms_locations');
-      let dataToLoad = defaultSeedLocations;
-      if (localData) {
-        try {
-          const parsed = JSON.parse(localData);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            dataToLoad = parsed;
-          }
-        } catch (e) {
-          dataToLoad = defaultSeedLocations;
-        }
-      } else {
-        localStorage.setItem('weather_dbms_locations', JSON.stringify(defaultSeedLocations));
+      setServerOnline(false);
+
+      let fallback = defaultSeedLocations;
+      try {
+        const cached = JSON.parse(localStorage.getItem('weather_dbms_locations') || 'null');
+        if (Array.isArray(cached) && cached.length > 0) fallback = cached;
+      } catch (e) {
+        fallback = defaultSeedLocations;
       }
-      setLocations(dataToLoad);
-      setCurrentLocation(prev => prev || dataToLoad[0]);
+
+      setLocations(fallback);
+      setCurrentLocation(prev => prev || fallback[0]);
     }
   }, []);
 
@@ -86,8 +119,46 @@ export function WeatherProvider({ children }) {
     loadLocations();
   }, [loadLocations]);
 
+  // Search history (MySQL) – silently ignored when logged out
+  const recordSearch = useCallback(async (query, locationId = null) => {
+    if (!isLoggedInRef.current || !query || !String(query).trim()) return;
+    try {
+      await api('/api/search-history', {
+        method: 'POST',
+        body: JSON.stringify({
+          query: String(query).trim().slice(0, 150),
+          locationId: isDbId(locationId) ? Number(locationId) : null
+        })
+      });
+    } catch (err) {
+      console.warn('Could not save search history:', err);
+    }
+  }, [api]);
+
+  // Weather snapshot (MySQL) – silently ignored when logged out
+  const saveWeatherRecord = useCallback(async (locationId, weather, aqiItem) => {
+    if (!isLoggedInRef.current || !isDbId(locationId) || !weather?.main) return;
+    try {
+      await api('/api/weather-records', {
+        method: 'POST',
+        body: JSON.stringify({
+          locationId: Number(locationId),
+          temperature: weather.main.temp,
+          feelsLike: weather.main.feels_like,
+          humidity: weather.main.humidity,
+          pressure: weather.main.pressure,
+          windSpeed: weather.wind?.speed,
+          aqiValue: aqiItem?.main?.aqi,
+          description: weather.weather?.[0]?.description
+        })
+      });
+    } catch (err) {
+      console.warn('Could not save weather record:', err);
+    }
+  }, [api]);
+
   // Fetch OpenWeather Telemetry
-  const fetchTelemetry = useCallback(async (lat, lon) => {
+  const fetchTelemetry = useCallback(async (lat, lon, locationId = null) => {
     if (lat === undefined || lon === undefined || lat === null || lon === null) return;
     setLoadingWeather(true);
     setAqiData(null);
@@ -102,8 +173,11 @@ export function WeatherProvider({ children }) {
         fetch(aqiUrl)
       ]);
 
+      let wData = null;
+      let aqiItem = null;
+
       if (wRes.ok) {
-        const wData = await wRes.json();
+        wData = await wRes.json();
         setWeatherData(wData);
       }
       if (fRes.ok) {
@@ -114,19 +188,25 @@ export function WeatherProvider({ children }) {
       if (aqiRes.ok) {
         const aqi = await aqiRes.json();
         // OpenWeather returns { list: [ { main: { aqi }, components: { co, no2, pm2_5, ... } } ] }
-        setAqiData(aqi.list && aqi.list.length > 0 ? aqi.list[0] : null);
+        aqiItem = aqi.list && aqi.list.length > 0 ? aqi.list[0] : null;
+        setAqiData(aqiItem);
+      }
+
+      // Store a snapshot for saved (database) locations
+      if (wData) {
+        saveWeatherRecord(locationId, wData, aqiItem);
       }
     } catch (err) {
       showToast(`Error fetching weather: ${err.message}`, 'error');
     } finally {
       setLoadingWeather(false);
     }
-  }, [showToast]);
+  }, [showToast, saveWeatherRecord]);
 
   // Auto-fetch whenever active location changes
   useEffect(() => {
     if (currentLocation && currentLocation.lat !== undefined && currentLocation.lon !== undefined) {
-      fetchTelemetry(currentLocation.lat, currentLocation.lon);
+      fetchTelemetry(currentLocation.lat, currentLocation.lon, currentLocation.id);
     }
   }, [currentLocation, fetchTelemetry]);
 
@@ -145,94 +225,94 @@ export function WeatherProvider({ children }) {
     setCurrentLocation(formattedLoc);
   }, []);
 
-  // CRUD Helpers: sync with backend REST API and persist to LocalStorage
+  // ---------------------------------------------------------------------
+  // CRUD – every change goes to MySQL through the REST API. There is no
+  // silent local fallback any more: if the server refuses (not logged in,
+  // not an admin, validation error) the user sees the server's message and
+  // the list stays exactly as the database has it.
+  // ---------------------------------------------------------------------
+  const failureMessage = (result, fallback) => {
+    if (!result) return 'Cannot reach the server. Is it running?';
+    if (result.status === 401) return 'Please log in first.';
+    if (result.status === 403) return 'Admin access required.';
+    return result.data?.message || fallback;
+  };
+
   const addLocation = async (newLoc) => {
     try {
-      const res = await fetch('/api/locations', {
+      const result = await api('/api/locations', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newLoc)
       });
-      if (res.ok) {
-        const savedLoc = await res.json();
-        const updated = [savedLoc, ...locations.filter(l => l.id !== savedLoc.id)];
-        setLocations(updated);
-        localStorage.setItem('weather_dbms_locations', JSON.stringify(updated));
-        setCurrentLocation(savedLoc);
-        showToast(`Saved location "${savedLoc.name}" to database!`);
-        return true;
-      }
-    } catch (err) {
-      // Fallback locally
-    }
 
-    const locWithId = { ...newLoc, id: Date.now().toString() };
-    const updated = [locWithId, ...locations];
-    setLocations(updated);
-    localStorage.setItem('weather_dbms_locations', JSON.stringify(updated));
-    setCurrentLocation(locWithId);
-    showToast(`Saved location "${newLoc.name}" locally!`);
-    return true;
+      if (!result.ok) {
+        showToast(failureMessage(result, 'Could not save the location.'), 'error');
+        return false;
+      }
+
+      const savedLoc = result.data;
+      await loadLocations();
+      setCurrentLocation(savedLoc);
+      showToast(`Saved location "${savedLoc.name}" to database!`);
+      return true;
+    } catch (err) {
+      showToast(failureMessage(null), 'error');
+      return false;
+    }
   };
 
   const updateLocation = async (id, updatedFields) => {
     try {
-      const res = await fetch(`/api/locations/${id}`, {
+      const result = await api(`/api/locations/${id}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updatedFields)
       });
-      if (res.ok) {
-        const updated = await res.json();
-        const next = locations.map(l => l.id === id ? updated : l);
-        setLocations(next);
-        localStorage.setItem('weather_dbms_locations', JSON.stringify(next));
-        if (currentLocation && currentLocation.id === id) {
-          setCurrentLocation(updated);
-        }
-        showToast(`Updated record for "${updated.name}"!`);
-        return true;
-      }
-    } catch (err) {
-      // Fallback locally
-    }
 
-    const next = locations.map(l => l.id === id ? { ...l, ...updatedFields } : l);
-    setLocations(next);
-    localStorage.setItem('weather_dbms_locations', JSON.stringify(next));
-    if (currentLocation && currentLocation.id === id) {
-      setCurrentLocation(next.find(l => l.id === id));
+      if (!result.ok) {
+        showToast(failureMessage(result, 'Could not update the location.'), 'error');
+        return false;
+      }
+
+      const updated = result.data;
+      await loadLocations();
+      if (currentLocation && String(currentLocation.id) === String(id)) {
+        setCurrentLocation(updated);
+      }
+      showToast(`Updated record for "${updated.name}"!`);
+      return true;
+    } catch (err) {
+      showToast(failureMessage(null), 'error');
+      return false;
     }
-    showToast(`Updated record locally!`);
-    return true;
   };
 
   const deleteLocation = async (id) => {
-    const target = locations.find(l => l.id === id);
-    try {
-      const res = await fetch(`/api/locations/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        const filtered = locations.filter(l => l.id !== id);
-        setLocations(filtered);
-        localStorage.setItem('weather_dbms_locations', JSON.stringify(filtered));
-        if (currentLocation && currentLocation.id === id && filtered.length > 0) {
-          setCurrentLocation(filtered[0]);
-        }
-        showToast(`Deleted record "${target?.name || id}"!`);
-        return true;
-      }
-    } catch (err) {
-      // Fallback locally
+    const target = locations.find(l => String(l.id) === String(id));
+
+    if (!window.confirm(`Delete "${target?.name || 'this location'}" from the database?`)) {
+      return false;
     }
 
-    const filtered = locations.filter(l => l.id !== id);
-    setLocations(filtered);
-    localStorage.setItem('weather_dbms_locations', JSON.stringify(filtered));
-    if (currentLocation && currentLocation.id === id && filtered.length > 0) {
-      setCurrentLocation(filtered[0]);
+    try {
+      const result = await api(`/api/locations/${id}`, { method: 'DELETE' });
+
+      if (!result.ok) {
+        showToast(failureMessage(result, 'Could not delete the location.'), 'error');
+        return false;
+      }
+
+      const remaining = locations.filter(l => String(l.id) !== String(id));
+      setLocations(remaining);
+      localStorage.setItem('weather_dbms_locations', JSON.stringify(remaining));
+      if (currentLocation && String(currentLocation.id) === String(id) && remaining.length > 0) {
+        setCurrentLocation(remaining[0]);
+      }
+      showToast(`Deleted record "${target?.name || id}"!`);
+      return true;
+    } catch (err) {
+      showToast(failureMessage(null), 'error');
+      return false;
     }
-    showToast('Deleted location record locally!');
-    return true;
   };
 
   // Export JSON Database
@@ -247,18 +327,56 @@ export function WeatherProvider({ children }) {
     showToast("Exported database to JSON file!");
   };
 
-  // Import JSON Database
-  const importLocations = (importedArray) => {
+  // Import JSON Database: every valid record is inserted into MySQL (admin only)
+  const importLocations = async (importedArray) => {
     if (!Array.isArray(importedArray)) {
       showToast("Invalid JSON file format. Expected an array of locations.", "error");
       return;
     }
-    setLocations(importedArray);
-    localStorage.setItem('weather_dbms_locations', JSON.stringify(importedArray));
-    if (importedArray.length > 0) {
-      setCurrentLocation(importedArray[0]);
+
+    const existing = new Set(
+      locations.map(l => `${String(l.name).toLowerCase()}|${String(l.state || '').toLowerCase()}`)
+    );
+
+    let added = 0;
+    let skipped = 0;
+
+    for (const item of importedArray) {
+      const name = item?.name || item?.city_name;
+      const state = item?.state || item?.state_name;
+      const lat = Number(item?.lat ?? item?.latitude);
+      const lon = Number(item?.lon ?? item?.longitude);
+      const key = `${String(name).toLowerCase()}|${String(state || '').toLowerCase()}`;
+
+      if (!name || !state || !Number.isFinite(lat) || !Number.isFinite(lon) || existing.has(key)) {
+        skipped += 1;
+        continue;
+      }
+
+      const result = await api('/api/locations', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          state,
+          lat,
+          lon,
+          country: item.country,
+          category: item.category,
+          notes: item.notes
+        })
+      });
+
+      if (!result.ok) {
+        showToast(failureMessage(result, 'Import stopped because the server rejected a record.'), 'error');
+        break;
+      }
+
+      existing.add(key);
+      added += 1;
     }
-    showToast(`Successfully imported ${importedArray.length} location records!`);
+
+    await loadLocations();
+    showToast(`Import finished: ${added} added, ${skipped} skipped (invalid or already in database).`);
   };
 
   // Auto-Geocode lookup helper using OpenWeather Geocoding API
@@ -312,7 +430,11 @@ export function WeatherProvider({ children }) {
         exportToJson,
         importLocations,
         geocodeCity,
-        fetchTelemetry
+        fetchTelemetry,
+        recordSearch,
+        serverOnline,
+        isDbId,
+        api
       }}
     >
       {children}

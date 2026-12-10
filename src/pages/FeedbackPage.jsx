@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import TextInput from '../components/common/form/TextInput';
 import SelectInput from '../components/common/form/SelectInput';
 import TextAreaInput from '../components/common/form/TextAreaInput';
@@ -6,33 +6,54 @@ import CheckboxInput from '../components/common/form/CheckboxInput';
 import Button from '../components/common/form/Button';
 import { useFormValidation } from '../hooks/useFormValidation';
 import { useWeather } from '../context/WeatherContext';
+import { useAuth } from '../context/AuthContext';
 
 export default function FeedbackPage() {
-  const { showToast } = useWeather();
-  const [submittedReports, setSubmittedReports] = useState([
-    {
-      id: 'rep-1',
-      reporterName: 'Aarav Sharma',
-      email: 'aarav.sharma@chitkara.edu.in',
-      city: 'Shimla',
-      eventType: 'Snowfall & Frost',
-      severity: 'Moderate',
-      description: 'Sudden temperature drop to 2°C with light frost on highways. Travel caution advised.',
-      consent: true,
-      timestamp: 'Today at 09:30 AM'
-    },
-    {
-      id: 'rep-2',
-      reporterName: 'Priya Patel',
-      email: 'priya.patel@example.com',
-      city: 'Mumbai',
-      eventType: 'High Humidity / Coastal Fog',
-      severity: 'Low',
-      description: 'Heavy sea fog along Marine Drive, visibility reduced to 400m in early morning hours.',
-      consent: true,
-      timestamp: 'Yesterday at 07:15 PM'
+  const { showToast, locations, api } = useWeather();
+  const { currentUser, isAdmin } = useAuth();
+  const [submittedReports, setSubmittedReports] = useState([]);
+  const [reportsLoading, setReportsLoading] = useState(true);
+
+  const formatTimestamp = (value) => {
+    if (!value) return '';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+  };
+
+  // Load reports from MySQL (admins see everyone's, users see their own)
+  const loadReports = useCallback(async () => {
+    setReportsLoading(true);
+    try {
+      const result = await api('/api/reports');
+      if (result.ok && result.data?.success) {
+        setSubmittedReports(result.data.reports);
+      } else {
+        showToast(result.data?.message || 'Could not load reports.', 'error');
+      }
+    } catch (err) {
+      showToast('Cannot reach the server. Is it running?', 'error');
+    } finally {
+      setReportsLoading(false);
     }
-  ]);
+  }, [api, showToast]);
+
+  useEffect(() => {
+    loadReports();
+  }, [loadReports]);
+
+  const handleStatusChange = async (reportId, status) => {
+    const result = await api(`/api/reports/${reportId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ status })
+    });
+
+    if (result.ok) {
+      setSubmittedReports(prev => prev.map(r => (r.id === reportId ? { ...r, status } : r)));
+      showToast(`Report marked as ${status}.`);
+    } else {
+      showToast(result.data?.message || 'Could not update the report.', 'error');
+    }
+  };
 
   const validationRules = {
     reporterName: [
@@ -47,7 +68,7 @@ export default function FeedbackPage() {
       }
     ],
     city: [
-      { required: true, message: 'City / Location name is required.' }
+      { required: true, message: 'Please select the affected location.' }
     ],
     eventType: [
       { required: true, message: 'Please select a weather event type.' }
@@ -68,7 +89,7 @@ export default function FeedbackPage() {
   };
 
   const initialValues = {
-    reporterName: '',
+    reporterName: currentUser || '',
     email: '',
     city: '',
     eventType: 'Heatwave',
@@ -89,7 +110,7 @@ export default function FeedbackPage() {
     resetForm
   } = useFormValidation(initialValues, validationRules);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const isValid = validateAll();
     if (!isValid) {
@@ -98,24 +119,38 @@ export default function FeedbackPage() {
     }
 
     setIsSubmitting(true);
-    setTimeout(() => {
-      const newReport = {
-        id: `rep-${Date.now()}`,
-        reporterName: values.reporterName.trim(),
-        email: values.email.trim(),
-        city: values.city.trim(),
-        eventType: values.eventType,
-        severity: values.severity,
-        description: values.description.trim(),
-        consent: values.consent,
-        timestamp: 'Just now'
-      };
+    try {
+      const result = await api('/api/reports', {
+        method: 'POST',
+        body: JSON.stringify({
+          locationId: Number(values.city),
+          eventType: values.eventType,
+          severity: values.severity,
+          description: values.description.trim()
+        })
+      });
 
-      setSubmittedReports(prev => [newReport, ...prev]);
-      showToast('Citizen weather report submitted successfully!', 'success');
+      if (!result.ok) {
+        showToast(result.data?.message || 'Could not submit the report.', 'error');
+        return;
+      }
+
+      showToast('Citizen weather report saved to the database!', 'success');
       resetForm();
-    }, 600);
+      await loadReports();
+    } catch (err) {
+      showToast('Cannot reach the server. Is it running?', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
+
+  const cityOptions = [
+    { value: '', label: 'Select a location…' },
+    ...locations
+      .filter(l => /^\d+$/.test(String(l.id)))
+      .map(l => ({ value: String(l.id), label: `${l.name}${l.state ? `, ${l.state}` : ''}` }))
+  ];
 
   const eventTypeOptions = [
     { value: 'Heatwave', label: '☀️ Extreme Heatwave' },
@@ -178,7 +213,7 @@ export default function FeedbackPage() {
             Submit Ground Weather Incident
           </h3>
           <p style={{ fontSize: '0.84rem', color: 'var(--text-sub)', marginBottom: '20px' }}>
-            All inputs below are modular reusable React components with live validation.
+            Reports are saved to the MySQL database under your account.
           </p>
 
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -212,14 +247,14 @@ export default function FeedbackPage() {
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
-              <TextInput
+              <SelectInput
                 label="City / Location Affected"
                 name="city"
                 required
-                placeholder="e.g. Chandigarh, Shimla"
                 value={values.city}
                 onChange={handleChange}
                 onBlur={handleBlur}
+                options={cityOptions}
                 error={errors.city}
                 touched={touched.city}
                 icon="📍"
@@ -316,9 +351,19 @@ export default function FeedbackPage() {
               📡 Citizen Telemetry Stream ({submittedReports.length})
             </h3>
             <p style={{ fontSize: '0.8rem', color: 'var(--text-sub)' }}>
-              Real-time feed of validated citizen submissions.
+              {isAdmin ? 'All citizen submissions (admin view).' : 'Your submitted reports.'}
             </p>
           </div>
+
+          {reportsLoading && (
+            <div style={{ color: 'var(--text-sub)', fontSize: '0.85rem', padding: '8px 4px' }}>Loading reports…</div>
+          )}
+
+          {!reportsLoading && submittedReports.length === 0 && (
+            <div style={{ color: 'var(--text-sub)', fontSize: '0.85rem', padding: '8px 4px' }}>
+              No reports yet. Submit the first one using the form.
+            </div>
+          )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {submittedReports.map((rep) => (
@@ -338,8 +383,8 @@ export default function FeedbackPage() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <span style={{ fontSize: '1.2rem' }}>📍</span>
-                    <strong style={{ fontSize: '0.95rem', color: 'var(--text-main)' }}>{rep.city}</strong>
-                    <span style={{ fontSize: '0.78rem', color: 'var(--text-sub)' }}>• {rep.timestamp}</span>
+                    <strong style={{ fontSize: '0.95rem', color: 'var(--text-main)' }}>{rep.city}{rep.state ? `, ${rep.state}` : ''}</strong>
+                    <span style={{ fontSize: '0.78rem', color: 'var(--text-sub)' }}>• {formatTimestamp(rep.createdAt)}</span>
                   </div>
 
                   <span style={{
@@ -371,7 +416,26 @@ export default function FeedbackPage() {
                   justifyContent: 'space-between'
                 }}>
                   <span>Reporter: {rep.reporterName}</span>
-                  <span>Verified: {rep.email}</span>
+                  {isAdmin ? (
+                    <select
+                      value={rep.status}
+                      onChange={(e) => handleStatusChange(rep.id, e.target.value)}
+                      style={{
+                        background: 'var(--input-bg)',
+                        border: '1px solid var(--card-border)',
+                        color: 'var(--text-main)',
+                        borderRadius: '8px',
+                        fontSize: '0.72rem',
+                        padding: '2px 6px'
+                      }}
+                    >
+                      {['Pending', 'Reviewed', 'Resolved', 'Rejected'].map(st => (
+                        <option key={st} value={st}>{st}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span>Status: {rep.status}</span>
+                  )}
                 </div>
               </div>
             ))}

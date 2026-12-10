@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { removeFavorite, clearFavorites } from '../redux/favoritesSlice';
+import { deleteFavorite } from '../redux/favoritesSlice';
 import { useWeather } from '../context/WeatherContext';
 import { useNavigate } from 'react-router-dom';
 import Button from './common/form/Button';
@@ -94,7 +94,7 @@ boxSizing: 'border-box',
               </div>
               {favoriteIds.length > 0 && (
                 <button
-                  onClick={() => dispatch(clearFavorites())}
+                  onClick={() => favoriteLocations.forEach(loc => dispatch(deleteFavorite(loc.id)))}
                   style={{
                     background: 'none',
                     border: 'none',
@@ -140,7 +140,7 @@ boxSizing: 'border-box',
                       </div>
                     </div>
                     <button
-                      onClick={() => dispatch(removeFavorite(loc.id))}
+                      onClick={() => dispatch(deleteFavorite(loc.id))}
                       title="Remove from favorites"
                       style={{
                         background: 'none',

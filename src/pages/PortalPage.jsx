@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useWeather } from '../context/WeatherContext';
 import { useSelector, useDispatch } from 'react-redux';
-import { toggleFavorite } from '../redux/favoritesSlice';
+import { saveFavorite, deleteFavorite } from '../redux/favoritesSlice';
+import { useAuth } from '../context/AuthContext';
 import InteractiveMap from '../components/InteractiveMap';
 import WeatherHeroCard from '../components/WeatherHeroCard';
 import AqiCard from '../components/AqiCard';
@@ -9,7 +10,18 @@ import ForecastGrid from '../components/ForecastGrid';
 import LocationInfoTabs from '../components/LocationInfoTabs';
 
 export default function PortalPage() {
-  const { locations, currentLocation, selectLocation, searchQuery, setSearchQuery, setIsDbmsModalOpen } = useWeather();
+  const {
+    locations,
+    currentLocation,
+    selectLocation,
+    searchQuery,
+    setSearchQuery,
+    setIsDbmsModalOpen,
+    recordSearch,
+    isDbId,
+    showToast
+  } = useWeather();
+  const { currentUserId, isAdmin } = useAuth();
   const [showLocationPanels, setShowLocationPanels] = useState(true);
   const dispatch = useDispatch();
   const favoriteIds = useSelector((state) => state.favorites.favoriteIds);
@@ -22,6 +34,41 @@ export default function PortalPage() {
   );
 
   const isCurrentFavorite = currentLocation && favoriteIds.includes(String(currentLocation.id));
+
+  const handleToggleFavorite = async (locationId) => {
+    if (!currentUserId) {
+      showToast('Please log in to save favorites.', 'error');
+      return;
+    }
+
+    // Map clicks and Quick Search results are not in the database yet
+    if (!isDbId(locationId)) {
+      showToast('Save this location to the database before adding it to favorites.', 'error');
+      return;
+    }
+
+    const isFav = favoriteIds.includes(String(locationId));
+
+    try {
+      if (isFav) {
+        await dispatch(deleteFavorite(locationId)).unwrap();
+        showToast('Removed from favorites.');
+      } else {
+        await dispatch(saveFavorite(locationId)).unwrap();
+        showToast('Added to favorites.');
+      }
+    } catch (error) {
+      showToast(typeof error === 'string' ? error : 'Unable to update favorites.', 'error');
+    }
+  };
+
+  // Record a search in MySQL when the user presses Enter in the sidebar search box
+  const handleSearchKeyDown = (e) => {
+    if (e.key !== 'Enter') return;
+    const text = searchQuery.trim();
+    if (!text) return;
+    recordSearch(text, filteredLocations.length === 1 ? filteredLocations[0].id : null);
+  };
 
   return (
     <div className="portal-layout" style={{
@@ -63,21 +110,23 @@ export default function PortalPage() {
             </span>
           </div>
 
-          <button
-            onClick={() => setIsDbmsModalOpen(true)}
-            style={{
-              background: 'rgba(56, 189, 248, 0.15)',
-              border: '1px solid rgba(56, 189, 248, 0.4)',
-              color: 'var(--accent-cyan)',
-              padding: '4px 10px',
-              borderRadius: '8px',
-              fontSize: '0.76rem',
-              fontWeight: 600,
-              cursor: 'pointer'
-            }}
-          >
-            + New
-          </button>
+          {isAdmin && (
+            <button
+              onClick={() => setIsDbmsModalOpen(true)}
+              style={{
+                background: 'rgba(56, 189, 248, 0.15)',
+                border: '1px solid rgba(56, 189, 248, 0.4)',
+                color: 'var(--accent-cyan)',
+                padding: '4px 10px',
+                borderRadius: '8px',
+                fontSize: '0.76rem',
+                fontWeight: 600,
+                cursor: 'pointer'
+              }}
+            >
+              + New
+            </button>
+          )}
         </div>
 
         {/* Search Box */}
@@ -87,6 +136,7 @@ export default function PortalPage() {
             placeholder="Search saved location..."
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
             style={{
               width: '100%',
               background: 'var(--input-bg)',
@@ -166,7 +216,7 @@ export default function PortalPage() {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      dispatch(toggleFavorite(loc.id));
+                      handleToggleFavorite(loc.id);
                     }}
                     title={isFav ? 'Remove from Redux Favorites' : 'Add to Redux Favorites'}
                     style={{
@@ -205,7 +255,7 @@ export default function PortalPage() {
                     <span className="selected-pill">{currentLocation?.name || 'Selected location'}</span>
                     {currentLocation && (
                       <button
-                        onClick={() => dispatch(toggleFavorite(currentLocation.id))}
+                      onClick={() => handleToggleFavorite(currentLocation.id)}
                         title={isCurrentFavorite ? 'Remove from Redux Favorites' : 'Save to Redux Favorites'}
                         style={{
                           background: isCurrentFavorite ? 'rgba(239, 68, 68, 0.2)' : 'rgba(255, 255, 255, 0.1)',

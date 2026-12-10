@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
 import { useWeather } from '../context/WeatherContext';
 import { useSelector, useDispatch } from 'react-redux';
-import { toggleFavorite } from '../redux/favoritesSlice';
+import { saveFavorite, deleteFavorite } from '../redux/favoritesSlice';
+
+import { useAuth } from '../context/AuthContext';
 import { addLocationToComparison } from '../redux/comparisonSlice';
 import { useNavigate } from 'react-router-dom';
 import Button from '../components/common/form/Button';
 
 export default function LocationsPage() {
-  const { locations, selectLocation, deleteLocation, setIsDbmsModalOpen, exportToJson, showToast } = useWeather();
+  const { locations, selectLocation, deleteLocation, setIsDbmsModalOpen, exportToJson, showToast, recordSearch } = useWeather();
+  const { currentUserId, isAdmin } = useAuth();
   const favoriteIds = useSelector((state) => state.favorites.favoriteIds);
   const dispatch = useDispatch();
   const navigate = useNavigate();
@@ -43,6 +46,30 @@ export default function LocationsPage() {
     navigate('/analytics');
     showToast(`Added ${loc.name} to Weather Comparison!`);
   };
+
+  const handleToggleFavorite = async (locationId) => {
+  if (!currentUserId) {
+    showToast('Please log in to save favorites.', 'error');
+    return;
+  }
+
+  const isFav = favoriteIds.includes(String(locationId));
+
+  try {
+    if (isFav) {
+      await dispatch(deleteFavorite(locationId)).unwrap();
+      showToast('Removed from favorites.');
+    } else {
+      await dispatch(saveFavorite(locationId)).unwrap();
+      showToast('Added to favorites.');
+    }
+  } catch (error) {
+    showToast(
+      typeof error === 'string' ? error : 'Unable to update favorites.',
+      'error'
+    );
+  }
+};
 
   return (
     <div style={{
@@ -88,13 +115,15 @@ export default function LocationsPage() {
 
         {/* Action Buttons */}
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <Button
-            variant="primary"
-            onClick={() => setIsDbmsModalOpen(true)}
-            icon="➕"
-          >
-            Add New Location
-          </Button>
+          {isAdmin && (
+            <Button
+              variant="primary"
+              onClick={() => setIsDbmsModalOpen(true)}
+              icon="➕"
+            >
+              Add New Location
+            </Button>
+          )}
 
           <Button
             variant="secondary"
@@ -180,6 +209,11 @@ export default function LocationsPage() {
             placeholder="Search by city, state, or note..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && searchTerm.trim()) {
+                recordSearch(searchTerm, filtered.length === 1 ? filtered[0].id : null);
+              }
+            }}
             style={{
               width: '100%',
               background: 'var(--input-bg)',
@@ -289,7 +323,7 @@ export default function LocationsPage() {
                   </div>
 
                   <button
-                    onClick={() => dispatch(toggleFavorite(loc.id))}
+                    onClick={() => handleToggleFavorite(loc.id)}
                     title={isFav ? 'Remove from Redux Favorites' : 'Add to Redux Favorites'}
                     style={{
                       background: isFav ? 'rgba(239, 68, 68, 0.15)' : 'rgba(255, 255, 255, 0.08)',
@@ -378,21 +412,23 @@ export default function LocationsPage() {
                     📊 Compare
                   </button>
 
-                  <button
-                    onClick={() => deleteLocation(loc.id)}
-                    title="Delete record"
-                    style={{
-                      background: 'rgba(239, 68, 68, 0.15)',
-                      border: '1px solid rgba(239, 68, 68, 0.3)',
-                      color: '#f87171',
-                      padding: '8px 12px',
-                      borderRadius: '10px',
-                      fontSize: '0.82rem',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    🗑️
-                  </button>
+                  {isAdmin && (
+                    <button
+                      onClick={() => deleteLocation(loc.id)}
+                      title="Delete record"
+                      style={{
+                        background: 'rgba(239, 68, 68, 0.15)',
+                        border: '1px solid rgba(239, 68, 68, 0.3)',
+                        color: '#f87171',
+                        padding: '8px 12px',
+                        borderRadius: '10px',
+                        fontSize: '0.82rem',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      🗑️
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -427,7 +463,7 @@ export default function LocationsPage() {
                   <tr key={loc.id} style={{ borderBottom: '1px solid var(--card-border)' }}>
                     <td style={{ padding: '12px 18px' }}>
                       <button
-                        onClick={() => dispatch(toggleFavorite(loc.id))}
+                        onClick={() => handleToggleFavorite(loc.id)}
                         style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '1.2rem' }}
                       >
                         {isFav ? '❤️' : '🤍'}
@@ -474,20 +510,22 @@ export default function LocationsPage() {
                       >
                         Compare
                       </button>
-                      <button
-                        onClick={() => deleteLocation(loc.id)}
-                        style={{
-                          background: 'rgba(239, 68, 68, 0.15)',
-                          border: '1px solid rgba(239, 68, 68, 0.3)',
-                          color: '#f87171',
-                          padding: '4px 10px',
-                          borderRadius: '8px',
-                          fontSize: '0.78rem',
-                          cursor: 'pointer'
-                        }}
-                      >
-                        Delete
-                      </button>
+                      {isAdmin && (
+                        <button
+                          onClick={() => deleteLocation(loc.id)}
+                          style={{
+                            background: 'rgba(239, 68, 68, 0.15)',
+                            border: '1px solid rgba(239, 68, 68, 0.3)',
+                            color: '#f87171',
+                            padding: '4px 10px',
+                            borderRadius: '8px',
+                            fontSize: '0.78rem',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Delete
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );

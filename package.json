@@ -1,5 +1,5 @@
 {
-  "name": "codeverse-weather-dbms-react",
+  "name": "desh-dekho",
   "private": true,
   "version": "2.0.0",
   "type": "module",
@@ -12,8 +12,11 @@
   },
   "dependencies": {
     "@reduxjs/toolkit": "^2.13.0",
+    "bcrypt": "^6.0.0",
+    "dotenv": "^18.0.10",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.475.0",
+    "mysql2": "^3.26.6",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-redux": "^9.3.0",

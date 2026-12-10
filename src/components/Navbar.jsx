@@ -6,7 +6,7 @@ import { useWeather } from '../context/WeatherContext';
 import { useTheme } from '../context/ThemeContext';
 
 export default function Navbar() {
-  const { isLoggedIn, currentUser, logout } = useAuth();
+  const { isLoggedIn, currentUser, currentRole, isAdmin, logout } = useAuth();
   const {
     isFahrenheit,
     setIsFahrenheit,
@@ -143,6 +143,16 @@ export default function Navbar() {
           >
             <span>👤</span>
             <strong style={{ fontWeight: 600 }}>{currentUser}</strong>
+            <span style={{
+              fontSize: '0.66rem',
+              fontWeight: 700,
+              padding: '1px 6px',
+              borderRadius: '6px',
+              background: isAdmin ? 'rgba(168, 85, 247, 0.2)' : 'rgba(56, 189, 248, 0.15)',
+              color: isAdmin ? '#c084fc' : 'var(--accent-cyan)'
+            }}>
+              {currentRole}
+            </span>
           </div>
         </nav>
       )}
@@ -207,7 +217,7 @@ export default function Navbar() {
                 cursor: 'pointer',
               }}
             >
-              🗄️ DBMS Manager
+              {isAdmin ? '🗄️ DBMS Manager' : '🗄️ Browse Locations'}
             </button>
 
             <button
